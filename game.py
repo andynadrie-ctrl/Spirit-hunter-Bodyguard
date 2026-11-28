@@ -6,32 +6,49 @@ pygame.init()
 pygame.mixer.init()
 
 # ==================================================
-# BACKGROUND MUSIC
+# BACKGROUND MUSIC & SOUND EFFECTS (SFX)
 # ==================================================
 
 MUSIC_VOLUME = 0.5
-music_muted = False
+SFX_VOLUME = 0.6
+audio_muted = False
+
+SFX_FILENAMES = {
+    "jump.wav",
+    "dodge.wav",
+    "punch.wav",
+    "kick.wav",
+    "hit.wav",
+    "block.wav",
+    "death.wav",
+}
 
 
 def init_music():
     audio_folder = os.path.join("assets", "audio")
-    supported_formats = (".ogg", ".wav", ".mp3")
+    supported_formats = (".mp3", ".ogg", ".wav")
 
     if not os.path.isdir(audio_folder):
         print("Folder 'assets/audio' not found.")
         return
 
-    candidates = []
-    for ext in supported_formats:
-        for file in os.listdir(audio_folder):
-            lower = file.lower()
-            if lower.startswith("spirit_fight") and lower.endswith(ext):
-                candidates.append(os.path.join(audio_folder, file))
+    all_tracks = []
+    for file in sorted(os.listdir(audio_folder)):
+        lower = file.lower()
+        if lower in SFX_FILENAMES:
+            continue
+        if lower.endswith(supported_formats):
+            all_tracks.append(os.path.join(audio_folder, file))
+
+    # Prioritize way-out-distrxct first, followed by any other music files
+    preferred = [p for p in all_tracks if "way-out-distrxct" in os.path.basename(p).lower()]
+    others = [p for p in all_tracks if p not in preferred]
+    candidates = preferred + others
 
     if not candidates:
         print(
-            "Audio file not found in assets/audio/. "
-            "Place spirit_fight.wav, .ogg, or .mp3 inside assets/audio/."
+            "Music file not found in assets/audio/. "
+            "Make sure way-out-distrxct-main-version-35753-01-51.mp3 is inside assets/audio/."
         )
         return
 
@@ -43,10 +60,40 @@ def init_music():
             print("Now playing:", music_path)
             return
         except pygame.error as e:
-            print(f"Could not decode '{music_path}': {e}")
+            print(f"Skipping unreadable file '{music_path}': {e}")
+
+
+def load_sfx_bank():
+    audio_folder = os.path.join("assets", "audio")
+    sfx_names = ("jump", "dodge", "punch", "kick", "hit", "block", "death")
+    bank = {}
+
+    if not os.path.isdir(audio_folder):
+        return bank
+
+    files_in_dir = {f.lower(): f for f in os.listdir(audio_folder)}
+
+    for name in sfx_names:
+        target = f"{name}.wav"
+        if target in files_in_dir:
+            full_path = os.path.join(audio_folder, files_in_dir[target])
+            try:
+                sound = pygame.mixer.Sound(full_path)
+                sound.set_volume(SFX_VOLUME)
+                bank[name] = sound
+            except pygame.error as e:
+                print(f"Could not load SFX '{full_path}': {e}")
+
+    return bank
+
+
+def play_sfx(name):
+    if not audio_muted and name in sfx_bank:
+        sfx_bank[name].play()
 
 
 init_music()
+sfx_bank = load_sfx_bank()
 
 WIDTH = 800
 HEIGHT = 600
@@ -311,14 +358,12 @@ def load_enemy_sequence(folder_hint, count, size=(170, 170), allow_empty=False):
                 break
 
     if matched_dir:
-        # 1. Check standard 00.png .. 05.png inside matched subfolder
         for i in range(count):
             img_path = os.path.join(matched_dir, f"{i:02d}.png")
             if os.path.isfile(img_path):
                 img = pygame.image.load(img_path).convert_alpha()
                 frames.append(pygame.transform.scale(img, size))
 
-        # 2. If files inside matched subfolder have prefixes (e.g. death_00.png), sort all PNGs
         if not frames:
             png_files = sorted(
                 f for f in os.listdir(matched_dir) if f.lower().endswith(".png")
@@ -328,7 +373,6 @@ def load_enemy_sequence(folder_hint, count, size=(170, 170), allow_empty=False):
                 frames.append(pygame.transform.scale(img, size))
 
     elif os.path.isdir(ENEMY_BASE_DIR):
-        # 3. Check files directly inside enemy_1/ (e.g. death_00.png, death _00.png)
         matching_files = sorted(
             f
             for f in os.listdir(ENEMY_BASE_DIR)
@@ -357,7 +401,6 @@ enemy_attack_right = load_enemy_sequence("attack_right", 5)
 enemy_hit_left = load_enemy_sequence("hit_left", 2)
 enemy_hit_right = load_enemy_sequence("hit_right", 2)
 
-# Support either death_left/death_right folders or a single death folder/sequence
 enemy_death_left = load_enemy_sequence("death_left", 6, allow_empty=True)
 enemy_death_right = load_enemy_sequence("death_right", 6, allow_empty=True)
 
@@ -518,10 +561,10 @@ while running:
 
         if event.type == pygame.KEYDOWN:
 
-            # M = MUTE / UNMUTE MUSIC
+            # M = MUTE / UNMUTE ALL AUDIO
             if event.key == pygame.K_m:
-                music_muted = not music_muted
-                pygame.mixer.music.set_volume(0.0 if music_muted else MUSIC_VOLUME)
+                audio_muted = not audio_muted
+                pygame.mixer.music.set_volume(0.0 if audio_muted else MUSIC_VOLUME)
 
             # R = RESET / RESPAWN FIGHT
             if event.key == pygame.K_r:
@@ -543,6 +586,7 @@ while running:
                     jumping = True
                     jump_frame = 0
                     last_jump_update = pygame.time.get_ticks()
+                    play_sfx("jump")
 
             # J = DODGE WITH DIRECTION
             if event.key == pygame.K_j and player_hp > 0 and not player_hit:
@@ -574,6 +618,7 @@ while running:
                         dodge_distance = 0
                         last_dodge_update = now
                         last_dodge_time = now
+                        play_sfx("dodge")
 
             # U = COMBO ATTACK (U -> PUNCH, U+U -> LEG)
             if (event.key == pygame.K_u or event.unicode.lower() == "u") and player_hp > 0 and not player_hit:
@@ -600,6 +645,7 @@ while running:
                         player_has_dealt_damage = False
                         last_attack_update = now
                         punch_end_time = 0
+                        play_sfx("kick")
 
                     # First U: start punch_1
                     elif not attacking:
@@ -609,6 +655,7 @@ while running:
                         attack_frame = 0
                         player_has_dealt_damage = False
                         last_attack_update = now
+                        play_sfx("punch")
 
                     # Second U during punch_1: queue punch_2 (leg)
                     elif attack_step == 1:
@@ -754,6 +801,7 @@ while running:
                         if not dodging:
                             if blocking and facing != enemy_facing:
                                 player_hp = max(0, player_hp - 2)
+                                play_sfx("block")
                             else:
                                 player_hp = max(0, player_hp - ENEMY_DAMAGE)
                                 player_hit = True
@@ -761,6 +809,7 @@ while running:
                                 attacking = False
                                 attack_step = 0
                                 combo_queued = False
+                                play_sfx("hit")
 
                                 if enemy_facing == "right":
                                     player.x = min(max_player_x, player.x + 15)
@@ -823,6 +872,7 @@ while running:
             player_has_dealt_damage = True
             damage = 15 if attack_step == 1 else 25
             enemy_hp = max(0, enemy_hp - damage)
+            play_sfx("hit")
 
             knockback = 12 if attack_step == 1 else 24
             max_enemy_x = max(0, background_width - enemy.width)
@@ -836,6 +886,7 @@ while running:
                 enemy_frame = 0
                 enemy_death_finished_time = None
                 enemy_last_anim_update = now
+                play_sfx("death")
             else:
                 enemy_state = "hit"
                 enemy_facing = "left" if facing == "right" else "right"
@@ -870,6 +921,7 @@ while running:
                     attack_frame = 0
                     combo_queued = False
                     player_has_dealt_damage = False
+                    play_sfx("kick")
                 else:
                     attacking = False
                     attack_step = 0
