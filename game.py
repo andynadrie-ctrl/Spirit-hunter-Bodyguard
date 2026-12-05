@@ -1,6 +1,8 @@
 import os
 import pygame
-# pour wesley 
+
+from menu import MenuManager
+
 pygame.mixer.pre_init(44100, -16, 2, 2048)
 pygame.init()
 pygame.mixer.init()
@@ -537,6 +539,41 @@ def draw_health_bars(surface, p_hp, p_max_hp, e_rect, e_hp, e_max_hp, e_vis, cam
 
 
 # ==================================================
+# MENUS (see menu.py)
+# ==================================================
+
+def get_audio_settings():
+    return MUSIC_VOLUME, SFX_VOLUME, audio_muted
+
+
+def set_audio_settings(music=None, sfx=None, muted=None):
+    global MUSIC_VOLUME, SFX_VOLUME, audio_muted
+    if music is not None:
+        MUSIC_VOLUME = music
+    if sfx is not None:
+        SFX_VOLUME = sfx
+    if muted is not None:
+        audio_muted = muted
+
+    pygame.mixer.music.set_volume(0.0 if audio_muted else MUSIC_VOLUME)
+    for sound in sfx_bank.values():
+        sound.set_volume(SFX_VOLUME)
+
+
+def draw_menu_background(surface):
+    surface.blit(background, (0, surface.get_height() - background_height))
+
+
+menu = MenuManager(
+    draw_background=draw_menu_background,
+    get_audio=get_audio_settings,
+    set_audio=set_audio_settings,
+    on_new_game=reset_fight,
+    on_back_to_main=reset_fight,
+)
+
+
+# ==================================================
 # GAME LOOP
 # ==================================================
 
@@ -559,7 +596,17 @@ while running:
                 event.h
             )
 
+        # While a menu is open, events go to the menu only
+        if menu.is_open:
+            menu.handle_event(event)
+            continue
+
         if event.type == pygame.KEYDOWN:
+
+            # ESC = PAUSE MENU
+            if event.key == pygame.K_ESCAPE:
+                menu.pause()
+                continue
 
             # M = MUTE / UNMUTE ALL AUDIO
             if event.key == pygame.K_m:
@@ -660,6 +707,16 @@ while running:
                     # Second U during punch_1: queue punch_2 (leg)
                     elif attack_step == 1:
                         combo_queued = True
+
+    # ==================================================
+    # MENUS: GAME IS FROZEN WHILE A MENU IS OPEN
+    # ==================================================
+
+    if menu.is_open:
+        menu.draw()
+        pygame.display.flip()
+        clock.tick(60)
+        continue
 
     # ==================================================
     # WINDOW SIZE & GROUND LEVEL
@@ -1093,4 +1150,4 @@ while running:
     clock.tick(60)
 
 pygame.mixer.music.stop()
-pygame.quit()
+pygame.quit()
