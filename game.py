@@ -1,17 +1,24 @@
 import os
 import pygame
-# pour wesley 
+
+from menu import MenuManager
+from settings import Settings
+
 pygame.mixer.pre_init(44100, -16, 2, 2048)
 pygame.init()
 pygame.mixer.init()
+
+# Player settings (volumes, fullscreen, key bindings), saved in settings.json
+settings = Settings()
+bindings = settings.bindings   # action -> key. Edited in place by the key bindings menu
 
 # ==================================================
 # BACKGROUND MUSIC & SOUND EFFECTS (SFX)
 # ==================================================
 
-MUSIC_VOLUME = 0.5
-SFX_VOLUME = 0.6
-audio_muted = False
+MUSIC_VOLUME = settings.music_volume
+SFX_VOLUME = settings.sfx_volume
+audio_muted = settings.muted
 
 SFX_FILENAMES = {
     "jump.wav",
@@ -94,16 +101,92 @@ def play_sfx(name):
 
 init_music()
 sfx_bank = load_sfx_bank()
+if audio_muted:
+    pygame.mixer.music.set_volume(0.0)
 
+# The game is drawn on an internal surface ("screen") that is always 600 px high.
+# It is then scaled to fit the real window / monitor ("window"), keeping the
+# proportions. A wider monitor simply shows a wider part of the level.
 WIDTH = 800
 HEIGHT = 600
+LOGICAL_HEIGHT = HEIGHT
+MIN_LOGICAL_WIDTH = WIDTH
 
-screen = pygame.display.set_mode(
-    (WIDTH, HEIGHT),
-    pygame.RESIZABLE
-)
+_desktop_w, _desktop_h = pygame.display.get_desktop_sizes()[0]
+windowed_size = (min(1280, int(_desktop_w * 0.85)), min(720, int(_desktop_h * 0.85)))
+
+
+def open_window():
+    if settings.fullscreen:
+        return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    return pygame.display.set_mode(windowed_size, pygame.RESIZABLE)
+
+
+window = open_window()
+screen = pygame.Surface((WIDTH, HEIGHT)).convert()   # Replaced by update_canvas()
+view_rect = pygame.Rect(0, 0, WIDTH, HEIGHT)         # Where the game appears in the window
+last_window_size = (0, 0)
+window_needs_clear = True
 
 pygame.display.set_caption("Spirit Hunter")
+
+
+def update_canvas():
+    """Recompute the internal surface size and its position inside the window."""
+    global screen, view_rect, last_window_size, window_needs_clear
+
+    win_w, win_h = window.get_size()
+    last_window_size = (win_w, win_h)
+
+    logical_w = int(round(LOGICAL_HEIGHT * win_w / max(1, win_h)))
+    logical_w = max(MIN_LOGICAL_WIDTH, min(logical_w, background_width))
+    if screen.get_size() != (logical_w, LOGICAL_HEIGHT):
+        screen = pygame.Surface((logical_w, LOGICAL_HEIGHT)).convert()
+
+    scale = min(win_w / logical_w, win_h / LOGICAL_HEIGHT)
+    view_w = max(1, int(logical_w * scale))
+    view_h = max(1, int(LOGICAL_HEIGHT * scale))
+    view_rect = pygame.Rect((win_w - view_w) // 2, (win_h - view_h) // 2, view_w, view_h)
+    window_needs_clear = True
+
+
+def refresh_view():
+    """Called every frame: follows the real window size (resize, maximize...)."""
+    global window, windowed_size
+    current = pygame.display.get_surface()
+    if current is not window or current.get_size() != last_window_size:
+        window = current
+        if not settings.fullscreen:
+            windowed_size = current.get_size()
+        update_canvas()
+
+
+def present_frame():
+    """Scale the internal surface to the window and show it."""
+    global window_needs_clear
+    if window_needs_clear:
+        window.fill((0, 0, 0))
+        window_needs_clear = False
+    if view_rect.size == screen.get_size():
+        window.blit(screen, view_rect.topleft)
+    else:
+        window.blit(pygame.transform.smoothscale(screen, view_rect.size), view_rect.topleft)
+    pygame.display.flip()
+
+
+def window_to_screen_pos(pos):
+    """Convert a mouse position (window pixels) to game-screen coordinates."""
+    x = (pos[0] - view_rect.x) * screen.get_width() / max(1, view_rect.width)
+    y = (pos[1] - view_rect.y) * screen.get_height() / max(1, view_rect.height)
+    return int(x), int(y)
+
+
+def to_screen_event(event):
+    if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+        data = dict(event.dict)
+        data["pos"] = window_to_screen_pos(event.pos)
+        return pygame.event.Event(event.type, data)
+    return event
 
 
 # ==================================================
@@ -146,6 +229,7 @@ def scale_background(screen_height):
 
 
 background, background_width, background_height = scale_background(HEIGHT)
+update_canvas()
 
 
 # ==================================================
@@ -537,6 +621,42 @@ def draw_health_bars(surface, p_hp, p_max_hp, e_rect, e_hp, e_max_hp, e_vis, cam
 
 
 # ==================================================
+# MENUS (see menu.py)
+# ==================================================
+
+def apply_audio_settings():
+    global MUSIC_VOLUME, SFX_VOLUME, audio_muted
+    MUSIC_VOLUME = settings.music_volume
+    SFX_VOLUME = settings.sfx_volume
+    audio_muted = settings.muted
+
+    pygame.mixer.music.set_volume(0.0 if audio_muted else MUSIC_VOLUME)
+    for sound in sfx_bank.values():
+        sound.set_volume(SFX_VOLUME)
+
+
+def apply_display_mode():
+    global window
+    window = open_window()
+    update_canvas()
+
+
+def draw_menu_background(surface):
+    surface.blit(background, (0, surface.get_height() - background_height))
+
+
+menu = MenuManager(
+    settings=settings,
+    get_screen=lambda: screen,
+    draw_background=draw_menu_background,
+    on_new_game=reset_fight,
+    on_back_to_main=reset_fight,
+    on_audio_changed=apply_audio_settings,
+    on_display_changed=apply_display_mode,
+)
+
+
+# ==================================================
 # GAME LOOP
 # ==================================================
 
@@ -554,24 +674,32 @@ while running:
         if event.type == pygame.QUIT:
             running = False
 
-        if event.type == pygame.VIDEORESIZE:
-            background, background_width, background_height = scale_background(
-                event.h
-            )
+        # (window resizing is handled by refresh_view() below)
+
+        # While a menu is open, events go to the menu only
+        if menu.is_open:
+            menu.handle_event(to_screen_event(event))
+            continue
 
         if event.type == pygame.KEYDOWN:
 
+            # ESC = PAUSE MENU
+            if event.key == pygame.K_ESCAPE:
+                menu.pause()
+                continue
+
             # M = MUTE / UNMUTE ALL AUDIO
             if event.key == pygame.K_m:
-                audio_muted = not audio_muted
-                pygame.mixer.music.set_volume(0.0 if audio_muted else MUSIC_VOLUME)
+                settings.muted = not settings.muted
+                apply_audio_settings()
+                settings.save()
 
             # R = RESET / RESPAWN FIGHT
             if event.key == pygame.K_r:
                 reset_fight()
 
             # SPACE = JUMP
-            if event.key == pygame.K_SPACE and player_hp > 0 and not player_hit:
+            if event.key == bindings["jump"] and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
 
                 if (
@@ -579,7 +707,7 @@ while running:
                     and not jumping
                     and not dodging
                     and not attacking
-                    and not keys[pygame.K_s]
+                    and not keys[bindings["block"]]
                 ):
                     velocity_y = jump_strength
                     on_ground = False
@@ -589,7 +717,7 @@ while running:
                     play_sfx("jump")
 
             # J = DODGE WITH DIRECTION
-            if event.key == pygame.K_j and player_hp > 0 and not player_hit:
+            if event.key == bindings["dodge"] and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
                 now = pygame.time.get_ticks()
 
@@ -597,14 +725,14 @@ while running:
                     not dodging
                     and on_ground
                     and not jumping
-                    and not keys[pygame.K_s]
+                    and not keys[bindings["block"]]
                     and now - last_dodge_time >= DODGE_COOLDOWN
                 ):
-                    if keys[pygame.K_q]:
+                    if keys[bindings["left"]]:
                         dodging = True
                         dodge_direction = "left"
                         facing = "left"
-                    elif keys[pygame.K_d]:
+                    elif keys[bindings["right"]]:
                         dodging = True
                         dodge_direction = "right"
                         facing = "right"
@@ -621,7 +749,7 @@ while running:
                         play_sfx("dodge")
 
             # U = COMBO ATTACK (U -> PUNCH, U+U -> LEG)
-            if (event.key == pygame.K_u or event.unicode.lower() == "u") and player_hp > 0 and not player_hit:
+            if (event.key == bindings["attack"] or (bindings["attack"] == pygame.K_u and event.unicode.lower() == "u")) and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
                 now = pygame.time.get_ticks()
 
@@ -629,11 +757,11 @@ while running:
                     on_ground
                     and not jumping
                     and not dodging
-                    and not keys[pygame.K_s]
+                    and not keys[bindings["block"]]
                 ):
-                    if keys[pygame.K_q]:
+                    if keys[bindings["left"]]:
                         facing = "left"
-                    elif keys[pygame.K_d]:
+                    elif keys[bindings["right"]]:
                         facing = "right"
 
                     # Trigger leg immediately if U is pressed right after punch_1
@@ -660,6 +788,18 @@ while running:
                     # Second U during punch_1: queue punch_2 (leg)
                     elif attack_step == 1:
                         combo_queued = True
+
+    # ==================================================
+    # WINDOW SCALING & MENUS (GAME IS FROZEN WHILE A MENU IS OPEN)
+    # ==================================================
+
+    refresh_view()
+
+    if menu.is_open:
+        menu.draw()
+        present_frame()
+        clock.tick(60)
+        continue
 
     # ==================================================
     # WINDOW SIZE & GROUND LEVEL
@@ -693,12 +833,12 @@ while running:
             and not jumping
             and not attacking
             and on_ground
-            and keys[pygame.K_s]
+            and keys[bindings["block"]]
         ):
             blocking = True
-            if keys[pygame.K_q]:
+            if keys[bindings["left"]]:
                 facing = "left"
-            elif keys[pygame.K_d]:
+            elif keys[bindings["right"]]:
                 facing = "right"
             block_direction = facing
 
@@ -725,11 +865,11 @@ while running:
 
         # NORMAL MOVEMENT
         elif not blocking:
-            if keys[pygame.K_q]:
+            if keys[bindings["left"]]:
                 player.x -= speed
                 running_direction = "left"
                 facing = "left"
-            elif keys[pygame.K_d]:
+            elif keys[bindings["right"]]:
                 player.x += speed
                 running_direction = "right"
                 facing = "right"
@@ -912,9 +1052,9 @@ while running:
 
             if attack_step == 1 and attack_frame >= len(punch_right_frames):
                 if combo_queued:
-                    if keys[pygame.K_q]:
+                    if keys[bindings["left"]]:
                         facing = "left"
-                    elif keys[pygame.K_d]:
+                    elif keys[bindings["right"]]:
                         facing = "right"
 
                     attack_step = 2
@@ -1089,8 +1229,9 @@ while running:
     # UPDATE SCREEN
     # ==================================================
 
-    pygame.display.flip()
+    present_frame()
     clock.tick(60)
 
+settings.save()
 pygame.mixer.music.stop()
-pygame.quit()
+pygame.quit()
