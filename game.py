@@ -2,26 +2,43 @@ import json
 import os
 import pygame
 
+from menu import MenuManager
+from settings import Settings
+
 pygame.mixer.pre_init(44100, -16, 2, 2048)
 pygame.init()
 pygame.mixer.init()
 
-# Player settings (volumes, fullscreen, key bindings), saved in settings.json
+# ==================================================
+# PLAYER SETTINGS (settings.json)
+# ==================================================
+
 settings = Settings()
-bindings = settings.bindings   # action -> key. Edited in place by the key bindings menu
-
-# ==================================================
-# BACKGROUND MUSIC MANAGER
-# ==================================================
-
-MUSIC_VOLUME = 0.5
-music_muted = False
-current_music_track = None
+bindings = settings.bindings
 
 WELCOME_TRACK = "only-you-danijel-zambo-main-version-39729-01-59"
 GAME_TRACK = "way-out-distrxct-main-version-35753-01-51"
 SAVE_FILE = "savegame.json"
 
+MUSIC_VOLUME = settings.music_volume
+SFX_VOLUME = settings.sfx_volume
+audio_muted = settings.muted
+current_music_track = None
+
+SFX_FILENAMES = {
+    "jump.wav",
+    "dodge.wav",
+    "punch.wav",
+    "kick.wav",
+    "hit.wav",
+    "block.wav",
+    "death.wav",
+}
+
+
+# ==================================================
+# AUDIO MANAGER (MUSIC + OPTIONAL SFX)
+# ==================================================
 
 def play_music(track_prefix):
     global current_music_track
@@ -41,6 +58,8 @@ def play_music(track_prefix):
     for ext in supported_formats:
         for file in os.listdir(audio_folder):
             lower = file.lower()
+            if lower in SFX_FILENAMES:
+                continue
             if lower.startswith(target_prefix) and lower.endswith(ext):
                 candidates.append(os.path.join(audio_folder, file))
 
@@ -55,7 +74,7 @@ def play_music(track_prefix):
         try:
             pygame.mixer.music.stop()
             pygame.mixer.music.load(music_path)
-            pygame.mixer.music.set_volume(0.0 if music_muted else MUSIC_VOLUME)
+            pygame.mixer.music.set_volume(0.0 if audio_muted else MUSIC_VOLUME)
             pygame.mixer.music.play(-1)
             current_music_track = track_prefix
             print("Now playing:", music_path)
@@ -64,22 +83,65 @@ def play_music(track_prefix):
             print(f"Could not decode '{music_path}': {e}")
 
 
-# Start with the welcome screen track
+def load_sfx_bank():
+    audio_folder = os.path.join("assets", "audio")
+    sfx_names = ("jump", "dodge", "punch", "kick", "hit", "block", "death")
+    bank = {}
+
+    if not os.path.isdir(audio_folder):
+        return bank
+
+    files_in_dir = {f.lower(): f for f in os.listdir(audio_folder)}
+
+    for name in sfx_names:
+        target = f"{name}.wav"
+        if target in files_in_dir:
+            full_path = os.path.join(audio_folder, files_in_dir[target])
+            try:
+                sound = pygame.mixer.Sound(full_path)
+                sound.set_volume(SFX_VOLUME)
+                bank[name] = sound
+            except pygame.error as e:
+                print(f"Could not load SFX '{full_path}': {e}")
+
+    return bank
+
+
+def play_sfx(name):
+    if not audio_muted and name in sfx_bank:
+        sfx_bank[name].play()
+
+
+sfx_bank = load_sfx_bank()
 play_music(WELCOME_TRACK)
-
-WIDTH = 800
-HEIGHT = 600
-
-screen = pygame.display.set_mode(
-    (WIDTH, HEIGHT),
-    pygame.RESIZABLE
-)
-
-pygame.display.set_caption("Spirit Hunter")
 
 
 # ==================================================
-# ASSET FINDER & WELCOME SCREEN IMAGE
+# DISPLAY & VIRTUAL CANVAS SETUP
+# ==================================================
+
+LOGICAL_HEIGHT = 600
+MIN_LOGICAL_WIDTH = 800
+windowed_size = (1024, 600)
+
+
+def open_window():
+    if settings.fullscreen:
+        return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    return pygame.display.set_mode(windowed_size, pygame.RESIZABLE)
+
+
+window = open_window()
+pygame.display.set_caption("Spirit Hunter")
+
+screen = pygame.Surface((MIN_LOGICAL_WIDTH, LOGICAL_HEIGHT)).convert()
+view_rect = pygame.Rect(0, 0, *window.get_size())
+last_window_size = window.get_size()
+window_needs_clear = True
+
+
+# ==================================================
+# ASSET HELPERS & BACKGROUNDS
 # ==================================================
 
 def find_asset_file(filename):
@@ -96,104 +158,61 @@ def find_asset_file(filename):
     return None
 
 
+def load_character_sprite(folder_name, filename="00.png", size=(170, 170)):
+    char_dir = os.path.join("assets", "Character")
+    target = folder_name.lower()
+    matched_folder = folder_name
+
+    if os.path.isdir(char_dir):
+        for entry in os.listdir(char_dir):
+            if entry.lower() == target and os.path.isdir(os.path.join(char_dir, entry)):
+                matched_folder = entry
+                break
+
+    full_path = os.path.join(char_dir, matched_folder, filename)
+    image = pygame.image.load(full_path).convert_alpha()
+    return pygame.transform.scale(image, size)
+
+
+# Welcome Screen Image
 welcome_path = find_asset_file("welcome.png")
 if welcome_path:
     original_welcome = pygame.image.load(welcome_path).convert_alpha()
 else:
     print("Warning: 'welcome.png' not found in assets/. Using fallback backdrop.")
-    original_welcome = pygame.Surface((WIDTH, HEIGHT))
+    original_welcome = pygame.Surface((MIN_LOGICAL_WIDTH, LOGICAL_HEIGHT))
     original_welcome.fill((20, 24, 34))
 
-
-def scale_welcome_image(win_width, win_height):
-    w = max(1, win_width)
-    h = max(1, win_height)
-    try:
-        return pygame.transform.smoothscale(original_welcome, (w, h))
-    except ValueError:
-        return pygame.transform.scale(original_welcome, (w, h))
+cached_welcome_size = None
+cached_welcome_surface = None
 
 
-welcome_surface = scale_welcome_image(WIDTH, HEIGHT)
+def get_fitted_welcome(target_w, target_h):
+    global cached_welcome_size, cached_welcome_surface
+    size = (max(1, target_w), max(1, target_h))
+    if cached_welcome_size != size or cached_welcome_surface is None:
+        cached_welcome_size = size
+        cached_welcome_surface = pygame.transform.smoothscale(original_welcome, size)
+    return cached_welcome_surface
 
 
-# ==================================================
-# WELCOME MENU UI & STATE
-# ==================================================
+# Level Background
+original_background = pygame.image.load(
+    "assets/backgrounds/back4 town.png"
+).convert()
 
-# Game states: "welcome", "playing"
-game_state = "welcome"
-show_options = False
-status_banner_text = ""
-status_banner_until = 0
-
-menu_font = pygame.font.SysFont("arial", 26, bold=True)
-title_font = pygame.font.SysFont("arial", 32, bold=True)
-info_font = pygame.font.SysFont("arial", 20)
-small_font = pygame.font.SysFont("arial", 18, bold=True)
+ZOOM = 1.5
 
 
-def set_status_banner(text, duration_ms=2600):
-    global status_banner_text, status_banner_until
-    status_banner_text = text
-    status_banner_until = pygame.time.get_ticks() + duration_ms
+def scale_background(screen_height):
+    scale = (screen_height * ZOOM) / original_background.get_height()
+    bg_width = int(original_background.get_width() * scale)
+    bg_height = int(original_background.get_height() * scale)
+    bg_surface = pygame.transform.scale(original_background, (bg_width, bg_height))
+    return bg_surface, bg_width, bg_height
 
 
-def get_welcome_buttons(win_width, win_height):
-    btn_w = max(210, min(280, int(win_width * 0.30)))
-    btn_h = max(46, min(56, int(win_height * 0.085)))
-    spacing = max(14, int(win_height * 0.025))
-
-    total_h = (btn_h * 3) + (spacing * 2)
-    center_x = win_width // 2
-    start_y = max(int(win_height * 0.50), win_height - total_h - int(win_height * 0.08))
-
-    buttons = [
-        ("start", "Start Game", pygame.Rect(center_x - btn_w // 2, start_y, btn_w, btn_h)),
-        ("load", "Load Game", pygame.Rect(center_x - btn_w // 2, start_y + btn_h + spacing, btn_w, btn_h)),
-        ("options", "Options", pygame.Rect(center_x - btn_w // 2, start_y + (btn_h + spacing) * 2, btn_w, btn_h)),
-    ]
-    return buttons
-
-
-def get_options_layout(win_width, win_height):
-    panel_w = max(360, min(520, int(win_width * 0.65)))
-    panel_h = max(320, min(400, int(win_height * 0.65)))
-    panel_rect = pygame.Rect(
-        (win_width - panel_w) // 2,
-        (win_height - panel_h) // 2,
-        panel_w,
-        panel_h,
-    )
-
-    vol_y = panel_rect.y + 92
-    vol_down_rect = pygame.Rect(panel_rect.centerx + 25, vol_y - 4, 38, 34)
-    vol_up_rect = pygame.Rect(panel_rect.centerx + 135, vol_y - 4, 38, 34)
-
-    mute_rect = pygame.Rect(panel_rect.centerx - 105, panel_rect.y + 142, 210, 40)
-    back_rect = pygame.Rect(panel_rect.centerx - 95, panel_rect.bottom - 62, 190, 44)
-
-    return panel_rect, vol_down_rect, vol_up_rect, mute_rect, back_rect
-
-
-def draw_styled_button(surface, rect, label, is_hovered, font):
-    btn_surf = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
-    if is_hovered:
-        bg_rgba = (45, 52, 72, 235)
-        border_rgb = (255, 210, 90)
-        text_rgb = (255, 235, 160)
-    else:
-        bg_rgba = (18, 22, 32, 205)
-        border_rgb = (210, 180, 110)
-        text_rgb = (245, 245, 250)
-
-    pygame.draw.rect(btn_surf, bg_rgba, (0, 0, rect.width, rect.height), border_radius=10)
-    pygame.draw.rect(btn_surf, border_rgb, (0, 0, rect.width, rect.height), width=2, border_radius=10)
-    surface.blit(btn_surf, rect.topleft)
-
-    text_img = font.render(label, True, text_rgb)
-    text_rect = text_img.get_rect(center=rect.center)
-    surface.blit(text_img, text_rect)
+background, background_width, background_height = scale_background(LOGICAL_HEIGHT)
 
 
 def update_canvas():
@@ -254,46 +273,6 @@ def to_screen_event(event):
     return event
 
 
-# ==================================================
-# HELPER FOR CASE-INSENSITIVE CHARACTER SPRITES
-# ==================================================
-
-def load_character_sprite(folder_name, filename="00.png", size=(170, 170)):
-    char_dir = os.path.join("assets", "Character")
-    target = folder_name.lower()
-    matched_folder = folder_name
-
-    if os.path.isdir(char_dir):
-        for entry in os.listdir(char_dir):
-            if entry.lower() == target and os.path.isdir(os.path.join(char_dir, entry)):
-                matched_folder = entry
-                break
-
-    full_path = os.path.join(char_dir, matched_folder, filename)
-    image = pygame.image.load(full_path).convert_alpha()
-    return pygame.transform.scale(image, size)
-
-
-# ==================================================
-# BACKGROUND
-# ==================================================
-
-original_background = pygame.image.load(
-    "assets/backgrounds/back4 town.png"
-).convert()
-
-ZOOM = 1.5
-
-
-def scale_background(screen_height):
-    scale = (screen_height * ZOOM) / original_background.get_height()
-    bg_width = int(original_background.get_width() * scale)
-    bg_height = int(original_background.get_height() * scale)
-    bg_surface = pygame.transform.scale(original_background, (bg_width, bg_height))
-    return bg_surface, bg_width, bg_height
-
-
-background, background_width, background_height = scale_background(HEIGHT)
 update_canvas()
 
 
@@ -302,13 +281,9 @@ update_canvas()
 # ==================================================
 
 idle_frames = []
-
 for i in range(10):
-    image = pygame.image.load(
-        f"assets/Character/idle/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    idle_frames.append(image)
+    image = pygame.image.load(f"assets/Character/idle/{i:02d}.png").convert_alpha()
+    idle_frames.append(pygame.transform.scale(image, (170, 170)))
 
 current_frame = 0
 animation_speed = 150
@@ -326,18 +301,13 @@ idle_later = False
 # ==================================================
 
 jump_frames = []
-
 for i in range(8):
-    image = pygame.image.load(
-        f"assets/Character/jump/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    jump_frames.append(image)
+    image = pygame.image.load(f"assets/Character/jump/{i:02d}.png").convert_alpha()
+    jump_frames.append(pygame.transform.scale(image, (170, 170)))
 
 jump_frame = 0
 jump_animation_speed = 80
 last_jump_update = pygame.time.get_ticks()
-
 jumping = False
 
 
@@ -347,24 +317,17 @@ jumping = False
 
 running_left_frames = []
 for i in range(8):
-    image = pygame.image.load(
-        f"assets/Character/running_left/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    running_left_frames.append(image)
+    image = pygame.image.load(f"assets/Character/running_left/{i:02d}.png").convert_alpha()
+    running_left_frames.append(pygame.transform.scale(image, (170, 170)))
 
 running_right_frames = []
 for i in range(8):
-    image = pygame.image.load(
-        f"assets/Character/running_right/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    running_right_frames.append(image)
+    image = pygame.image.load(f"assets/Character/running_right/{i:02d}.png").convert_alpha()
+    running_right_frames.append(pygame.transform.scale(image, (170, 170)))
 
 run_frame = 0
 run_animation_speed = 100
 last_run_update = pygame.time.get_ticks()
-
 running_direction = None
 
 
@@ -374,19 +337,13 @@ running_direction = None
 
 dodge_left_frames = []
 for i in range(7):
-    image = pygame.image.load(
-        f"assets/Character/dodge_left/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    dodge_left_frames.append(image)
+    image = pygame.image.load(f"assets/Character/dodge_left/{i:02d}.png").convert_alpha()
+    dodge_left_frames.append(pygame.transform.scale(image, (170, 170)))
 
 dodge_right_frames = []
 for i in range(7):
-    image = pygame.image.load(
-        f"assets/Character/dodge_right/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    dodge_right_frames.append(image)
+    image = pygame.image.load(f"assets/Character/dodge_right/{i:02d}.png").convert_alpha()
+    dodge_right_frames.append(pygame.transform.scale(image, (170, 170)))
 
 dodge_frame = 0
 dodge_animation_speed = 50
@@ -426,39 +383,27 @@ PLAYER_HIT_DURATION = 250
 
 punch_left_frames = []
 for i in range(5):
-    image = pygame.image.load(
-        f"assets/Character/punch_1/Punch_left/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    punch_left_frames.append(image)
+    image = pygame.image.load(f"assets/Character/punch_1/Punch_left/{i:02d}.png").convert_alpha()
+    punch_left_frames.append(pygame.transform.scale(image, (170, 170)))
 
 punch_right_frames = []
 for i in range(5):
-    image = pygame.image.load(
-        f"assets/Character/punch_1/punch_right/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    punch_right_frames.append(image)
+    image = pygame.image.load(f"assets/Character/punch_1/punch_right/{i:02d}.png").convert_alpha()
+    punch_right_frames.append(pygame.transform.scale(image, (170, 170)))
 
 leg_left_frames = []
 for i in range(4):
-    image = pygame.image.load(
-        f"assets/Character/punch_2/leg_left/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    leg_left_frames.append(image)
+    image = pygame.image.load(f"assets/Character/punch_2/leg_left/{i:02d}.png").convert_alpha()
+    leg_left_frames.append(pygame.transform.scale(image, (170, 170)))
 
 leg_right_frames = []
 for i in range(4):
-    image = pygame.image.load(
-        f"assets/Character/punch_2/leg_right/{i:02d}.png"
-    ).convert_alpha()
-    image = pygame.transform.scale(image, (170, 170))
-    leg_right_frames.append(image)
+    image = pygame.image.load(f"assets/Character/punch_2/leg_right/{i:02d}.png").convert_alpha()
+    leg_right_frames.append(pygame.transform.scale(image, (170, 170)))
 
 attacking = False
 attack_step = 0          # 1 = punch_1, 2 = punch_2 (leg)
-combo_queued = False     # True when U is pressed again during punch_1
+combo_queued = False     # True when attack key is pressed again during punch_1
 attack_frame = 0
 attack_animation_speed = 90
 last_attack_update = pygame.time.get_ticks()
@@ -466,8 +411,8 @@ last_attack_update = pygame.time.get_ticks()
 COMBO_GRACE_TIME = 400
 punch_end_time = 0
 
-punch_move_speed = 2     # Forward step speed during punch
-leg_move_speed = 3       # Forward step speed during leg kick
+punch_move_speed = 2
+leg_move_speed = 3
 player_has_dealt_damage = False
 
 
@@ -560,7 +505,7 @@ if enemy_death_left is None or enemy_death_right is None:
 
 
 # ==================================================
-# PLAYER
+# PLAYER & ENEMY STATE
 # ==================================================
 
 player = pygame.Rect(100, 0, 170, 170)
@@ -570,11 +515,6 @@ facing = "right"
 PLAYER_MAX_HP = 100
 player_hp = PLAYER_MAX_HP
 
-
-# ==================================================
-# ENEMY_1 STATE & AI SETTINGS
-# ==================================================
-
 enemy = pygame.Rect(650, 0, 170, 170)
 enemy_facing = "left"
 enemy_speed = 2
@@ -583,15 +523,14 @@ ENEMY_MAX_HP = 100
 enemy_hp = ENEMY_MAX_HP
 enemy_visible = True
 
-ENEMY_VISION_RANGE = 420      # Distance at which enemy spots and chases player
-ENEMY_ATTACK_RANGE = 95       # Distance at which enemy swings
-ENEMY_ATTACK_COOLDOWN = 1400  # Ms between enemy attacks
+ENEMY_VISION_RANGE = 420
+ENEMY_ATTACK_RANGE = 95
+ENEMY_ATTACK_COOLDOWN = 1400
 ENEMY_DAMAGE = 12
 
-ENEMY_DEATH_ANIM_SPEED = 220  # Slow, clear death animation (ms per frame)
-ENEMY_DEATH_LINGER = 350      # Brief pause on final frame before disappearing
+ENEMY_DEATH_ANIM_SPEED = 220
+ENEMY_DEATH_LINGER = 350
 
-# States: "idle", "chase", "attack", "hit", "death"
 enemy_state = "idle"
 enemy_frame = 0
 enemy_last_anim_update = pygame.time.get_ticks()
@@ -601,25 +540,30 @@ enemy_death_finished_time = None
 
 
 # ==================================================
-# GRAVITY
+# GRAVITY & CAMERA
 # ==================================================
 
 velocity_y = 0
 gravity = 1
 jump_strength = -18
 on_ground = False
-
-
-# ==================================================
-# CAMERA
-# ==================================================
-
 camera_x = 0
 
 
 # ==================================================
-# HELPER FUNCTIONS (SAVE/LOAD, COMBAT & HEALTH BARS)
+# SAVE / LOAD, HUD & MENU CALLBACKS
 # ==================================================
+
+hud_font = pygame.font.Font(None, 28)
+status_banner_text = ""
+status_banner_until = 0
+
+
+def set_status_banner(text, duration_ms=2500):
+    global status_banner_text, status_banner_until
+    status_banner_text = text
+    status_banner_until = pygame.time.get_ticks() + duration_ms
+
 
 def reset_fight():
     global player_hp, player_hit, enemy_hp, enemy_visible, enemy_state, enemy_frame
@@ -663,9 +607,9 @@ def save_game_state():
     try:
         with open(SAVE_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        set_status_banner("Game Saved!")
+        set_status_banner("Partie sauvegardée ! (P)")
     except OSError as e:
-        set_status_banner(f"Save failed: {e}")
+        set_status_banner(f"Erreur sauvegarde : {e}")
 
 
 def load_game_state():
@@ -745,10 +689,6 @@ def draw_health_bars(surface, p_hp, p_max_hp, e_rect, e_hp, e_max_hp, e_vis, cam
             pygame.draw.rect(surface, (225, 45, 45), (mini_x, mini_y, e_fill_w, mini_h), border_radius=2)
 
 
-# ==================================================
-# MENUS (see menu.py)
-# ==================================================
-
 def apply_audio_settings():
     global MUSIC_VOLUME, SFX_VOLUME, audio_muted
     MUSIC_VOLUME = settings.music_volume
@@ -766,16 +706,27 @@ def apply_display_mode():
     update_canvas()
 
 
+def start_new_game():
+    reset_fight()
+    play_music(GAME_TRACK)
+
+
+def return_to_main_menu():
+    reset_fight()
+    play_music(WELCOME_TRACK)
+
+
 def draw_menu_background(surface):
-    surface.blit(background, (0, surface.get_height() - background_height))
+    sw, sh = surface.get_size()
+    surface.blit(get_fitted_welcome(sw, sh), (0, 0))
 
 
 menu = MenuManager(
     settings=settings,
     get_screen=lambda: screen,
     draw_background=draw_menu_background,
-    on_new_game=reset_fight,
-    on_back_to_main=reset_fight,
+    on_new_game=start_new_game,
+    on_back_to_main=return_to_main_menu,
     on_audio_changed=apply_audio_settings,
     on_display_changed=apply_display_mode,
 )
@@ -790,179 +741,52 @@ clock = pygame.time.Clock()
 
 while running:
 
-    screen_width = screen.get_width()
-    screen_height = screen.get_height()
+    refresh_view()
+    screen_width, screen_height = screen.get_size()
     now = pygame.time.get_ticks()
-    mouse_pos = pygame.mouse.get_pos()
 
     # ==================================================
-    # WELCOME PAGE STATE
+    # EVENTS (MENU OR GAMEPLAY)
     # ==================================================
 
-    if game_state == "welcome":
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
+    for raw_event in pygame.event.get():
+        if raw_event.type == pygame.QUIT:
+            running = False
+            break
 
-            elif event.type == pygame.VIDEORESIZE:
-                welcome_surface = scale_welcome_image(event.w, event.h)
-                background, background_width, background_height = scale_background(event.h)
+        event = to_screen_event(raw_event)
 
-            elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_m:
-                    music_muted = not music_muted
-                    pygame.mixer.music.set_volume(0.0 if music_muted else MUSIC_VOLUME)
-                elif event.key == pygame.K_ESCAPE and show_options:
-                    show_options = False
+        # Global mute toggle (M)
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_m:
+            settings.muted = not settings.muted
+            settings.save()
+            apply_audio_settings()
+            continue
 
-            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if show_options:
-                    panel_rect, vol_down_rect, vol_up_rect, mute_rect, back_rect = get_options_layout(
-                        screen_width, screen_height
-                    )
-                    if vol_down_rect.collidepoint(event.pos):
-                        MUSIC_VOLUME = max(0.0, round(MUSIC_VOLUME - 0.1, 1))
-                        music_muted = False
-                        pygame.mixer.music.set_volume(MUSIC_VOLUME)
-                    elif vol_up_rect.collidepoint(event.pos):
-                        MUSIC_VOLUME = min(1.0, round(MUSIC_VOLUME + 0.1, 1))
-                        music_muted = False
-                        pygame.mixer.music.set_volume(MUSIC_VOLUME)
-                    elif mute_rect.collidepoint(event.pos):
-                        music_muted = not music_muted
-                        pygame.mixer.music.set_volume(0.0 if music_muted else MUSIC_VOLUME)
-                    elif back_rect.collidepoint(event.pos):
-                        show_options = False
+        if menu.is_open:
+            # Allow pressing L on main menu to load saved game
+            if (
+                menu.state == "main_menu"
+                and event.type == pygame.KEYDOWN
+                and event.key == pygame.K_l
+            ):
+                if load_game_state():
+                    menu.state = "playing"
+                    play_music(GAME_TRACK)
+                    set_status_banner("Partie chargée !")
                 else:
-                    for btn_id, _, btn_rect in get_welcome_buttons(screen_width, screen_height):
-                        if btn_rect.collidepoint(event.pos):
-                            if btn_id == "start":
-                                reset_fight()
-                                game_state = "playing"
-                                pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_ARROW)
-                                play_music(GAME_TRACK)
-                            elif btn_id == "load":
-                                if load_game_state():
-                                    game_state = "playing"
-                                    pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_ARROW)
-                                    play_music(GAME_TRACK)
-                                    set_status_banner("Saved Game Loaded!")
-                                else:
-                                    set_status_banner("No saved game found yet (press P in-game to save).")
-                            elif btn_id == "options":
-                                show_options = True
-                            break
+                    menu._show_message("Aucune sauvegarde trouvée (P en jeu pour sauvegarder)")
+            else:
+                menu.handle_event(event)
+            continue
 
-        # Keep welcome image fitted if window dimensions changed
-        if welcome_surface.get_size() != (screen_width, screen_height):
-            welcome_surface = scale_welcome_image(screen_width, screen_height)
-
-        screen.blit(welcome_surface, (0, 0))
-
-        hovering_any = False
-
-        if show_options:
-            # Darken background slightly behind options modal
-            dim_overlay = pygame.Surface((screen_width, screen_height), pygame.SRCALPHA)
-            dim_overlay.fill((0, 0, 0, 145))
-            screen.blit(dim_overlay, (0, 0))
-
-            panel_rect, vol_down_rect, vol_up_rect, mute_rect, back_rect = get_options_layout(
-                screen_width, screen_height
-            )
-            pygame.draw.rect(screen, (22, 26, 38), panel_rect, border_radius=14)
-            pygame.draw.rect(screen, (225, 190, 110), panel_rect, width=2, border_radius=14)
-
-            header_txt = title_font.render("OPTIONS", True, (255, 225, 140))
-            screen.blit(header_txt, header_txt.get_rect(centerx=panel_rect.centerx, top=panel_rect.y + 22))
-
-            vol_percent = 0 if music_muted else int(round(MUSIC_VOLUME * 100))
-            vol_label = info_font.render(f"Music Volume:  {vol_percent}%", True, (240, 240, 245))
-            screen.blit(vol_label, (panel_rect.x + 36, panel_rect.y + 96))
-
-            hover_down = vol_down_rect.collidepoint(mouse_pos)
-            hover_up = vol_up_rect.collidepoint(mouse_pos)
-            hover_mute = mute_rect.collidepoint(mouse_pos)
-            hover_back = back_rect.collidepoint(mouse_pos)
-            hovering_any = hover_down or hover_up or hover_mute or hover_back
-
-            draw_styled_button(screen, vol_down_rect, "-", hover_down, menu_font)
-            draw_styled_button(screen, vol_up_rect, "+", hover_up, menu_font)
-            draw_styled_button(
-                screen,
-                mute_rect,
-                "Unmute Music" if music_muted else "Mute Music",
-                hover_mute,
-                small_font,
-            )
-
-            controls_lines = [
-                "Controls: Q/D Move | SPACE Jump | S Block",
-                "J + Q/D Dodge | U Punch/Kick | P Save | ESC Menu",
-            ]
-            for idx, line in enumerate(controls_lines):
-                c_txt = small_font.render(line, True, (195, 205, 220))
-                screen.blit(
-                    c_txt,
-                    c_txt.get_rect(centerx=panel_rect.centerx, top=panel_rect.y + 202 + idx * 26),
-                )
-
-            draw_styled_button(screen, back_rect, "Back", hover_back, menu_font)
-
-        else:
-            buttons = get_welcome_buttons(screen_width, screen_height)
-            for _, label, btn_rect in buttons:
-                is_hov = btn_rect.collidepoint(mouse_pos)
-                if is_hov:
-                    hovering_any = True
-                draw_styled_button(screen, btn_rect, label, is_hov, menu_font)
-
-            if status_banner_text and now < status_banner_until:
-                msg_surf = small_font.render(status_banner_text, True, (255, 230, 140))
-                msg_bg = msg_surf.get_rect(centerx=screen_width // 2, top=buttons[0][2].top - 42).inflate(24, 12)
-                pygame.draw.rect(screen, (15, 18, 26), msg_bg, border_radius=8)
-                pygame.draw.rect(screen, (220, 185, 105), msg_bg, width=1, border_radius=8)
-                screen.blit(msg_surf, msg_surf.get_rect(center=msg_bg.center))
-
-        pygame.mouse.set_cursor(
-            pygame.SYSTEM_CURSOR_HAND if hovering_any else pygame.SYSTEM_CURSOR_ARROW
-        )
-
-        pygame.display.flip()
-        clock.tick(60)
-        continue
-
-    # ==================================================
-    # MAIN GAMEPLAY EVENTS
-    # ==================================================
-
-    if game_state == "welcome":
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-
-        if event.type == pygame.VIDEORESIZE:
-            welcome_surface = scale_welcome_image(event.w, event.h)
-            background, background_width, background_height = scale_background(
-                event.h
-            )
-
+        # Gameplay key events
         if event.type == pygame.KEYDOWN:
 
-            # ESC = RETURN TO WELCOME PAGE
+            # ESC = OPEN PAUSE MENU
             if event.key == pygame.K_ESCAPE:
-                game_state = "welcome"
-                show_options = False
-                play_music(WELCOME_TRACK)
-                continue
-
-            # M = MUTE / UNMUTE MUSIC
-            if event.key == pygame.K_m:
-                settings.muted = not settings.muted
-                apply_audio_settings()
-                settings.save()
-                music_muted = not music_muted
-                pygame.mixer.music.set_volume(0.0 if music_muted else MUSIC_VOLUME)
+                menu.pause()
+                break
 
             # P = SAVE CURRENT PROGRESS
             if event.key == pygame.K_p:
@@ -972,10 +796,9 @@ while running:
             if event.key == pygame.K_r:
                 reset_fight()
 
-            # SPACE = JUMP
+            # JUMP (default SPACE)
             if event.key == bindings["jump"] and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
-
                 if (
                     on_ground
                     and not jumping
@@ -987,13 +810,12 @@ while running:
                     on_ground = False
                     jumping = True
                     jump_frame = 0
-                    last_jump_update = pygame.time.get_ticks()
+                    last_jump_update = now
+                    play_sfx("jump")
 
-            # J = DODGE WITH DIRECTION
+            # DODGE WITH DIRECTION (default J + left/right)
             if event.key == bindings["dodge"] and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
-                now = pygame.time.get_ticks()
-
                 if (
                     not dodging
                     and on_ground
@@ -1019,12 +841,11 @@ while running:
                         dodge_distance = 0
                         last_dodge_update = now
                         last_dodge_time = now
+                        play_sfx("dodge")
 
-            # U = COMBO ATTACK (U -> PUNCH, U+U -> LEG)
-            if (event.key == bindings["attack"] or (bindings["attack"] == pygame.K_u and event.unicode.lower() == "u")) and player_hp > 0 and not player_hit:
+            # COMBO ATTACK (default U -> PUNCH, U+U -> LEG)
+            if event.key == bindings["attack"] and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
-                now = pygame.time.get_ticks()
-
                 if (
                     on_ground
                     and not jumping
@@ -1036,7 +857,6 @@ while running:
                     elif keys[bindings["right"]]:
                         facing = "right"
 
-                    # Trigger leg immediately if U is pressed right after punch_1
                     if not attacking and (now - punch_end_time <= COMBO_GRACE_TIME):
                         attacking = True
                         attack_step = 2
@@ -1045,8 +865,8 @@ while running:
                         player_has_dealt_damage = False
                         last_attack_update = now
                         punch_end_time = 0
+                        play_sfx("kick")
 
-                    # First U: start punch_1
                     elif not attacking:
                         attacking = True
                         attack_step = 1
@@ -1054,12 +874,30 @@ while running:
                         attack_frame = 0
                         player_has_dealt_damage = False
                         last_attack_update = now
+                        play_sfx("punch")
 
-                    # Second U during punch_1: queue punch_2 (leg)
                     elif attack_step == 1:
                         combo_queued = True
 
-    if game_state != "playing":
+    if not running:
+        break
+
+    # ==================================================
+    # DRAW MENU WHEN OPEN
+    # ==================================================
+
+    if menu.is_open:
+        menu.draw()
+        if menu.state == "main_menu":
+            hint_save = hud_font.render(
+                "Appuyez sur L pour charger une sauvegarde" if os.path.isfile(SAVE_FILE) else "",
+                True,
+                (235, 210, 120),
+            )
+            if hint_save.get_width() > 0:
+                screen.blit(hint_save, hint_save.get_rect(center=(screen_width // 2, screen_height - 56)))
+        present_frame()
+        clock.tick(60)
         continue
 
     # ==================================================
@@ -1067,7 +905,6 @@ while running:
     # ==================================================
 
     GROUND_Y = int(screen_height * 0.73)
-    now = pygame.time.get_ticks()
 
     if player_hit and (now - player_hit_start >= PLAYER_HIT_DURATION):
         player_hit = False
@@ -1105,7 +942,6 @@ while running:
                 player.x += dodge_speed
 
             dodge_distance += dodge_speed
-
             if dodge_distance >= max_dodge_distance:
                 dodging = False
                 dodge_direction = None
@@ -1186,7 +1022,6 @@ while running:
                 enemy_frame += 1
                 enemy_last_anim_update = now
 
-                # Deal damage on active strike frame (frame 2)
                 if enemy_frame == 2 and not enemy_has_dealt_damage and player_hp > 0:
                     enemy_has_dealt_damage = True
                     in_front = (enemy_facing == "right" and dx >= -20) or (
@@ -1196,6 +1031,7 @@ while running:
                         if not dodging:
                             if blocking and facing != enemy_facing:
                                 player_hp = max(0, player_hp - 2)
+                                play_sfx("block")
                             else:
                                 player_hp = max(0, player_hp - ENEMY_DAMAGE)
                                 player_hit = True
@@ -1203,6 +1039,7 @@ while running:
                                 attacking = False
                                 attack_step = 0
                                 combo_queued = False
+                                play_sfx("hit")
 
                                 if enemy_facing == "right":
                                     player.x = min(max_player_x, player.x + 15)
@@ -1215,7 +1052,6 @@ while running:
                     enemy_last_attack_time = now
 
         else:
-            # AI Decision: See player -> Chase or Attack
             if player_hp > 0 and distance_to_player <= ENEMY_VISION_RANGE:
                 enemy_facing = "right" if dx >= 0 else "left"
 
@@ -1240,7 +1076,6 @@ while running:
                 enemy_frame = (enemy_frame + 1) % len(enemy_idle_right)
                 enemy_last_anim_update = now
 
-        # Clamp enemy inside level boundaries
         max_enemy_x = max(0, background_width - enemy.width)
         enemy.x = max(0, min(enemy.x, max_enemy_x))
 
@@ -1265,6 +1100,7 @@ while running:
             player_has_dealt_damage = True
             damage = 15 if attack_step == 1 else 25
             enemy_hp = max(0, enemy_hp - damage)
+            play_sfx("hit")
 
             knockback = 12 if attack_step == 1 else 24
             max_enemy_x = max(0, background_width - enemy.width)
@@ -1278,6 +1114,7 @@ while running:
                 enemy_frame = 0
                 enemy_death_finished_time = None
                 enemy_last_anim_update = now
+                play_sfx("death")
             else:
                 enemy_state = "hit"
                 enemy_facing = "left" if facing == "right" else "right"
@@ -1295,7 +1132,6 @@ while running:
     # PLAYER ANIMATIONS
     # ==================================================
 
-    # ATTACK COMBO ANIMATION
     if attacking:
         if now - last_attack_update >= attack_animation_speed:
             attack_frame += 1
@@ -1312,6 +1148,7 @@ while running:
                     attack_frame = 0
                     combo_queued = False
                     player_has_dealt_damage = False
+                    play_sfx("kick")
                 else:
                     attacking = False
                     attack_step = 0
@@ -1325,7 +1162,6 @@ while running:
                 combo_queued = False
                 punch_end_time = 0
 
-    # JUMP ANIMATION
     if jumping:
         if now - last_jump_update >= jump_animation_speed:
             jump_frame += 1
@@ -1333,7 +1169,6 @@ while running:
             if jump_frame >= len(jump_frames):
                 jump_frame = len(jump_frames) - 1
 
-    # RUNNING ANIMATION
     if (
         running_direction is not None
         and not jumping
@@ -1346,7 +1181,6 @@ while running:
             run_frame = (run_frame + 1) % len(running_right_frames)
             last_run_update = now
 
-    # DODGE ANIMATION
     if dodging:
         if now - last_dodge_update >= dodge_animation_speed:
             dodge_frame += 1
@@ -1354,7 +1188,6 @@ while running:
             if dodge_frame >= len(dodge_right_frames):
                 dodge_frame = len(dodge_right_frames) - 1
 
-    # IDLE ANIMATION
     is_idle = (
         not jumping
         and running_direction is None
@@ -1461,7 +1294,7 @@ while running:
         screen.blit(idle_frames[current_frame], (player_screen_x, player.y))
 
     # ==================================================
-    # DRAW HEALTH BARS & SAVE STATUS BANNER
+    # DRAW HEALTH BARS & STATUS BANNER
     # ==================================================
 
     draw_health_bars(
@@ -1476,7 +1309,7 @@ while running:
     )
 
     if status_banner_text and now < status_banner_until:
-        banner_surf = small_font.render(status_banner_text, True, (255, 235, 150))
+        banner_surf = hud_font.render(status_banner_text, True, (255, 235, 150))
         banner_rect = banner_surf.get_rect(right=screen_width - 25, top=25).inflate(20, 10)
         pygame.draw.rect(screen, (20, 24, 34), banner_rect, border_radius=6)
         pygame.draw.rect(screen, (220, 185, 105), banner_rect, width=1, border_radius=6)
@@ -1489,6 +1322,5 @@ while running:
     present_frame()
     clock.tick(60)
 
-settings.save()
 pygame.mixer.music.stop()
 pygame.quit()

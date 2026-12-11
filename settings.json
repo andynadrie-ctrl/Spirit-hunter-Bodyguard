@@ -4,11 +4,11 @@
   "muted": false,
   "fullscreen": true,
   "bindings": {
-    "left": 97,
+    "left": 113,
     "right": 100,
-    "block": 107,
+    "block": 115,
     "jump": 32,
-    "dodge": 117,
-    "attack": 106
+    "dodge": 106,
+    "attack": 117
   }
 }
