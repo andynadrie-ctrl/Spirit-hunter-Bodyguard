@@ -158,28 +158,67 @@ def find_asset_file(filename):
     return None
 
 
-def load_character_sprite(folder_name, filename="00.png", size=(170, 170)):
-    char_dir = os.path.join("assets", "Character")
+def find_character_folder(folder_name):
     target = folder_name.lower()
-    matched_folder = folder_name
+    search_roots = [
+        os.path.join("assets", "Character"),
+        "assets",
+    ]
+    for base in search_roots:
+        if os.path.isdir(base):
+            for entry in os.listdir(base):
+                full_path = os.path.join(base, entry)
+                if entry.lower() == target and os.path.isdir(full_path):
+                    return full_path
+    return os.path.join("assets", "Character", folder_name)
 
-    if os.path.isdir(char_dir):
-        for entry in os.listdir(char_dir):
-            if entry.lower() == target and os.path.isdir(os.path.join(char_dir, entry)):
-                matched_folder = entry
-                break
 
-    full_path = os.path.join(char_dir, matched_folder, filename)
+def load_character_sprite(folder_name, filename="00.png", size=(170, 170)):
+    matched_folder = find_character_folder(folder_name)
+    full_path = os.path.join(matched_folder, filename)
     image = pygame.image.load(full_path).convert_alpha()
     return pygame.transform.scale(image, size)
 
 
+def load_character_sequence(folder_name, max_count=11, size=(170, 170), fallback_frames=None):
+    matched_folder = find_character_folder(folder_name)
+    frames = []
+
+    if os.path.isdir(matched_folder):
+        for i in range(max_count):
+            img_path = os.path.join(matched_folder, f"{i:02d}.png")
+            if os.path.isfile(img_path):
+                img = pygame.image.load(img_path).convert_alpha()
+                frames.append(pygame.transform.scale(img, size))
+            else:
+                break
+
+        if not frames:
+            png_files = sorted(
+                f for f in os.listdir(matched_folder) if f.lower().endswith(".png")
+            )
+            for fname in png_files[:max_count]:
+                img = pygame.image.load(os.path.join(matched_folder, fname)).convert_alpha()
+                frames.append(pygame.transform.scale(img, size))
+
+    if frames:
+        print(f"Loaded {folder_name}: {len(frames)} frames from {matched_folder}")
+        return frames
+
+    if fallback_frames is not None:
+        print(f"Fallback used for {folder_name} (folder not found: {matched_folder})")
+        return fallback_frames
+
+    print(f"Warning: Could not find frames in '{matched_folder}'.")
+    return [pygame.Surface(size, pygame.SRCALPHA)]
+
+
 # Welcome Screen Image
-welcome_path = find_asset_file("welcome.png")
+welcome_path = find_asset_file("welcome_2.png")
 if welcome_path:
     original_welcome = pygame.image.load(welcome_path).convert_alpha()
 else:
-    print("Warning: 'welcome.png' not found in assets/. Using fallback backdrop.")
+    print("Warning: 'welcome_2.png' not found in assets/. Using fallback backdrop.")
     original_welcome = pygame.Surface((MIN_LOGICAL_WIDTH, LOGICAL_HEIGHT))
     original_welcome.fill((20, 24, 34))
 
@@ -277,13 +316,15 @@ update_canvas()
 
 
 # ==================================================
-# CHARACTER IDLE ANIMATION
+# CHARACTER IDLE ANIMATIONS (RIGHT & LEFT)
 # ==================================================
 
-idle_frames = []
-for i in range(10):
-    image = pygame.image.load(f"assets/Character/idle/{i:02d}.png").convert_alpha()
-    idle_frames.append(pygame.transform.scale(image, (170, 170)))
+idle_right_frames = load_character_sequence("idle", max_count=11)
+idle_left_frames = load_character_sequence(
+    "idle_left",
+    max_count=11,
+    fallback_frames=[pygame.transform.flip(img, True, False) for img in idle_right_frames],
+)
 
 current_frame = 0
 animation_speed = 150
@@ -360,7 +401,7 @@ last_dodge_time = 0
 
 
 # ==================================================
-# BLOCK & HIT ANIMATIONS
+# BLOCK, HIT & DEATH ANIMATIONS
 # ==================================================
 
 block_left = load_character_sprite("block_left", "00.png")
@@ -375,6 +416,18 @@ hit_right = load_character_sprite("hit_right", "00.png")
 player_hit = False
 player_hit_start = 0
 PLAYER_HIT_DURATION = 250
+
+death_right_frames = load_character_sequence("Death_right", max_count=11)
+death_left_frames = load_character_sequence(
+    "Death_left",
+    max_count=11,
+    fallback_frames=[pygame.transform.flip(img, True, False) for img in death_right_frames],
+)
+
+player_dead = False
+player_death_frame = 0
+PLAYER_DEATH_ANIM_SPEED = 110
+last_player_death_update = 0
 
 
 # ==================================================
@@ -555,6 +608,7 @@ camera_x = 0
 # ==================================================
 
 hud_font = pygame.font.Font(None, 28)
+game_over_font = pygame.font.Font(None, 64)
 status_banner_text = ""
 status_banner_until = 0
 
@@ -565,8 +619,26 @@ def set_status_banner(text, duration_ms=2500):
     status_banner_until = pygame.time.get_ticks() + duration_ms
 
 
+def trigger_player_death(now_ms):
+    global player_dead, player_death_frame, last_player_death_update
+    global player_hit, attacking, attack_step, combo_queued, dodging, blocking
+
+    if not player_dead:
+        player_dead = True
+        player_death_frame = 0
+        last_player_death_update = now_ms
+        player_hit = False
+        attacking = False
+        attack_step = 0
+        combo_queued = False
+        dodging = False
+        blocking = False
+        play_sfx("death")
+
+
 def reset_fight():
-    global player_hp, player_hit, enemy_hp, enemy_visible, enemy_state, enemy_frame
+    global player_hp, player_hit, player_dead, player_death_frame, last_player_death_update
+    global enemy_hp, enemy_visible, enemy_state, enemy_frame
     global enemy_death_finished_time, attacking, attack_step, combo_queued
     global dodging, jumping, velocity_y, facing, enemy_facing
 
@@ -575,6 +647,9 @@ def reset_fight():
     facing = "right"
     player_hp = PLAYER_MAX_HP
     player_hit = False
+    player_dead = False
+    player_death_frame = 0
+    last_player_death_update = 0
     velocity_y = 0
     jumping = False
     dodging = False
@@ -613,7 +688,8 @@ def save_game_state():
 
 
 def load_game_state():
-    global player_hp, player_hit, facing, enemy_hp, enemy_visible, enemy_facing
+    global player_hp, player_hit, player_dead, player_death_frame, facing
+    global enemy_hp, enemy_visible, enemy_facing
     global enemy_state, enemy_frame, enemy_death_finished_time
     global attacking, attack_step, combo_queued, dodging, jumping, velocity_y
 
@@ -630,6 +706,8 @@ def load_game_state():
         facing = data.get("facing", "right")
 
         player_hit = False
+        player_dead = player_hp <= 0
+        player_death_frame = len(death_right_frames) - 1 if player_dead else 0
         velocity_y = 0
         jumping = False
         dodging = False
@@ -651,7 +729,6 @@ def load_game_state():
 
 
 def draw_health_bars(surface, p_hp, p_max_hp, e_rect, e_hp, e_max_hp, e_vis, cam_x):
-    # 1. Big Player Health Bar (Top-Left HUD: Green -> Yellow -> Red)
     bar_x = 25
     bar_y = 25
     bar_width = 260
@@ -673,7 +750,6 @@ def draw_health_bars(surface, p_hp, p_max_hp, e_rect, e_hp, e_max_hp, e_vis, cam
         pygame.draw.rect(surface, bar_color, (bar_x, bar_y, fill_width, bar_height), border_radius=4)
     pygame.draw.rect(surface, (230, 230, 235), (bar_x - 3, bar_y - 3, bar_width + 6, bar_height + 6), width=2, border_radius=6)
 
-    # 2. Mini Red Health Bar directly above the Enemy (follows constantly while alive)
     if e_vis and e_hp > 0:
         mini_w = 72
         mini_h = 8
@@ -756,7 +832,6 @@ while running:
 
         event = to_screen_event(raw_event)
 
-        # Global mute toggle (M)
         if event.type == pygame.KEYDOWN and event.key == pygame.K_m:
             settings.muted = not settings.muted
             settings.save()
@@ -764,7 +839,6 @@ while running:
             continue
 
         if menu.is_open:
-            # Allow pressing L on main menu to load saved game
             if (
                 menu.state == "main_menu"
                 and event.type == pygame.KEYDOWN
@@ -780,24 +854,24 @@ while running:
                 menu.handle_event(event)
             continue
 
-        # Gameplay key events
         if event.type == pygame.KEYDOWN:
 
-            # ESC = OPEN PAUSE MENU
             if event.key == pygame.K_ESCAPE:
                 menu.pause()
                 break
 
-            # P = SAVE CURRENT PROGRESS
-            if event.key == pygame.K_p:
+            if event.key == pygame.K_p and not player_dead:
                 save_game_state()
 
-            # R = RESET / RESPAWN FIGHT
             if event.key == pygame.K_r:
                 reset_fight()
 
-            # JUMP (default SPACE)
-            if event.key == bindings["jump"] and player_hp > 0 and not player_hit:
+            # K = TEST DEATH ANIMATION INSTANTLY
+            if event.key == pygame.K_k and not player_dead:
+                player_hp = 0
+                trigger_player_death(now)
+
+            if event.key == bindings["jump"] and not player_dead and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
                 if (
                     on_ground
@@ -813,8 +887,7 @@ while running:
                     last_jump_update = now
                     play_sfx("jump")
 
-            # DODGE WITH DIRECTION (default J + left/right)
-            if event.key == bindings["dodge"] and player_hp > 0 and not player_hit:
+            if event.key == bindings["dodge"] and not player_dead and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
                 if (
                     not dodging
@@ -843,8 +916,7 @@ while running:
                         last_dodge_time = now
                         play_sfx("dodge")
 
-            # COMBO ATTACK (default U -> PUNCH, U+U -> LEG)
-            if event.key == bindings["attack"] and player_hp > 0 and not player_hit:
+            if event.key == bindings["attack"] and not player_dead and player_hp > 0 and not player_hit:
                 keys = pygame.key.get_pressed()
                 if (
                     on_ground
@@ -888,25 +960,27 @@ while running:
 
     if menu.is_open:
         menu.draw()
-        if menu.state == "main_menu":
+        if menu.state == "main_menu" and os.path.isfile(SAVE_FILE):
             hint_save = hud_font.render(
-                "Appuyez sur L pour charger une sauvegarde" if os.path.isfile(SAVE_FILE) else "",
+                "Appuyez sur L pour charger une sauvegarde",
                 True,
                 (235, 210, 120),
             )
-            if hint_save.get_width() > 0:
-                screen.blit(hint_save, hint_save.get_rect(center=(screen_width // 2, screen_height - 56)))
+            screen.blit(hint_save, hint_save.get_rect(center=(screen_width // 2, screen_height - 56)))
         present_frame()
         clock.tick(60)
         continue
 
     # ==================================================
-    # GROUND LEVEL & PLAYER HIT TIMER
+    # GROUND LEVEL & PLAYER HIT / DEATH STATE
     # ==================================================
 
     GROUND_Y = int(screen_height * 0.73)
 
-    if player_hit and (now - player_hit_start >= PLAYER_HIT_DURATION):
+    if player_hp <= 0 and not player_dead:
+        trigger_player_death(now)
+
+    if player_hit and not player_dead and (now - player_hit_start >= PLAYER_HIT_DURATION):
         player_hit = False
 
     # ==================================================
@@ -918,8 +992,7 @@ while running:
     blocking = False
     block_direction = None
 
-    if player_hp > 0 and not player_hit:
-        # BLOCK INPUT
+    if not player_dead and player_hp > 0 and not player_hit:
         if (
             not dodging
             and not jumping
@@ -934,7 +1007,6 @@ while running:
                 facing = "right"
             block_direction = facing
 
-        # DODGE MOVEMENT
         if dodging:
             if dodge_direction == "left":
                 player.x -= dodge_speed
@@ -946,7 +1018,6 @@ while running:
                 dodging = False
                 dodge_direction = None
 
-        # ATTACK FORWARD MOVEMENT
         elif attacking:
             step_speed = punch_move_speed if attack_step == 1 else leg_move_speed
             if facing == "left":
@@ -954,7 +1025,6 @@ while running:
             elif facing == "right":
                 player.x += step_speed
 
-        # NORMAL MOVEMENT
         elif not blocking:
             if keys[bindings["left"]]:
                 player.x -= speed
@@ -1022,7 +1092,7 @@ while running:
                 enemy_frame += 1
                 enemy_last_anim_update = now
 
-                if enemy_frame == 2 and not enemy_has_dealt_damage and player_hp > 0:
+                if enemy_frame == 2 and not enemy_has_dealt_damage and player_hp > 0 and not player_dead:
                     enemy_has_dealt_damage = True
                     in_front = (enemy_facing == "right" and dx >= -20) or (
                         enemy_facing == "left" and dx <= 20
@@ -1031,20 +1101,26 @@ while running:
                         if not dodging:
                             if blocking and facing != enemy_facing:
                                 player_hp = max(0, player_hp - 2)
-                                play_sfx("block")
+                                if player_hp <= 0:
+                                    trigger_player_death(now)
+                                else:
+                                    play_sfx("block")
                             else:
                                 player_hp = max(0, player_hp - ENEMY_DAMAGE)
-                                player_hit = True
-                                player_hit_start = now
-                                attacking = False
-                                attack_step = 0
-                                combo_queued = False
-                                play_sfx("hit")
-
                                 if enemy_facing == "right":
                                     player.x = min(max_player_x, player.x + 15)
                                 else:
                                     player.x = max(0, player.x - 15)
+
+                                if player_hp <= 0:
+                                    trigger_player_death(now)
+                                else:
+                                    player_hit = True
+                                    player_hit_start = now
+                                    attacking = False
+                                    attack_step = 0
+                                    combo_queued = False
+                                    play_sfx("hit")
 
                 if enemy_frame >= len(enemy_attack_right):
                     enemy_state = "idle"
@@ -1052,7 +1128,7 @@ while running:
                     enemy_last_attack_time = now
 
         else:
-            if player_hp > 0 and distance_to_player <= ENEMY_VISION_RANGE:
+            if not player_dead and player_hp > 0 and distance_to_player <= ENEMY_VISION_RANGE:
                 enemy_facing = "right" if dx >= 0 else "left"
 
                 if distance_to_player <= ENEMY_ATTACK_RANGE:
@@ -1085,6 +1161,7 @@ while running:
 
     if (
         enemy_visible
+        and not player_dead
         and attacking
         and attack_frame == 2
         and not player_has_dealt_damage
@@ -1132,98 +1209,115 @@ while running:
     # PLAYER ANIMATIONS
     # ==================================================
 
-    if attacking:
-        if now - last_attack_update >= attack_animation_speed:
-            attack_frame += 1
-            last_attack_update = now
+    if player_dead:
+        active_player_death = death_left_frames if facing == "left" else death_right_frames
+        if player_death_frame < len(active_player_death) - 1:
+            if now - last_player_death_update >= PLAYER_DEATH_ANIM_SPEED:
+                player_death_frame += 1
+                last_player_death_update = now
 
-            if attack_step == 1 and attack_frame >= len(punch_right_frames):
-                if combo_queued:
-                    if keys[bindings["left"]]:
-                        facing = "left"
-                    elif keys[bindings["right"]]:
-                        facing = "right"
+    else:
+        if attacking:
+            if now - last_attack_update >= attack_animation_speed:
+                attack_frame += 1
+                last_attack_update = now
 
-                    attack_step = 2
-                    attack_frame = 0
-                    combo_queued = False
-                    player_has_dealt_damage = False
-                    play_sfx("kick")
-                else:
+                if attack_step == 1 and attack_frame >= len(punch_right_frames):
+                    if combo_queued:
+                        if keys[bindings["left"]]:
+                            facing = "left"
+                        elif keys[bindings["right"]]:
+                            facing = "right"
+
+                        attack_step = 2
+                        attack_frame = 0
+                        combo_queued = False
+                        player_has_dealt_damage = False
+                        play_sfx("kick")
+                    else:
+                        attacking = False
+                        attack_step = 0
+                        attack_frame = 0
+                        punch_end_time = now
+
+                elif attack_step == 2 and attack_frame >= len(leg_right_frames):
                     attacking = False
                     attack_step = 0
                     attack_frame = 0
-                    punch_end_time = now
+                    combo_queued = False
+                    punch_end_time = 0
 
-            elif attack_step == 2 and attack_frame >= len(leg_right_frames):
-                attacking = False
-                attack_step = 0
-                attack_frame = 0
-                combo_queued = False
-                punch_end_time = 0
+        if jumping:
+            if now - last_jump_update >= jump_animation_speed:
+                jump_frame += 1
+                last_jump_update = now
+                if jump_frame >= len(jump_frames):
+                    jump_frame = len(jump_frames) - 1
 
-    if jumping:
-        if now - last_jump_update >= jump_animation_speed:
-            jump_frame += 1
-            last_jump_update = now
-            if jump_frame >= len(jump_frames):
-                jump_frame = len(jump_frames) - 1
+        if (
+            running_direction is not None
+            and not jumping
+            and not dodging
+            and not blocking
+            and not attacking
+            and not player_hit
+        ):
+            if now - last_run_update >= run_animation_speed:
+                run_frame = (run_frame + 1) % len(running_right_frames)
+                last_run_update = now
 
-    if (
-        running_direction is not None
-        and not jumping
-        and not dodging
-        and not blocking
-        and not attacking
-        and not player_hit
-    ):
-        if now - last_run_update >= run_animation_speed:
-            run_frame = (run_frame + 1) % len(running_right_frames)
-            last_run_update = now
+        if dodging:
+            if now - last_dodge_update >= dodge_animation_speed:
+                dodge_frame += 1
+                last_dodge_update = now
+                if dodge_frame >= len(dodge_right_frames):
+                    dodge_frame = len(dodge_right_frames) - 1
 
-    if dodging:
-        if now - last_dodge_update >= dodge_animation_speed:
-            dodge_frame += 1
-            last_dodge_update = now
-            if dodge_frame >= len(dodge_right_frames):
-                dodge_frame = len(dodge_right_frames) - 1
+        is_idle = (
+            not jumping
+            and running_direction is None
+            and not dodging
+            and not blocking
+            and not attacking
+            and not player_hit
+        )
 
-    is_idle = (
-        not jumping
-        and running_direction is None
-        and not dodging
-        and not blocking
-        and not attacking
-        and not player_hit
-    )
-
-    if is_idle:
-        if idle_intro:
-            if now - idle_intro_start >= IDLE_INTRO_TIME:
-                idle_intro = False
-                idle_later = True
-                current_frame = 5
-                last_update = now
-            elif now - last_update >= animation_speed:
-                current_frame += 1
-                if current_frame > 4:
-                    current_frame = 0
-                last_update = now
-        elif idle_later:
-            if now - last_update >= animation_speed:
-                current_frame += 1
-                if current_frame >= 10:
-                    current_frame = 0
-                    idle_intro = True
-                    idle_later = False
-                    idle_intro_start = now
-                last_update = now
-    else:
-        idle_intro = True
-        idle_later = False
-        idle_intro_start = now
-        current_frame = 0
-        last_update = now
+        if is_idle:
+            if facing == "left":
+                # Smoothly loop all frames (00-10) in idle_left
+                if now - last_update >= animation_speed:
+                    current_frame = (current_frame + 1) % len(idle_left_frames)
+                    last_update = now
+            else:
+                idle_len = len(idle_right_frames)
+                if idle_intro and idle_len > 5:
+                    if now - idle_intro_start >= IDLE_INTRO_TIME:
+                        idle_intro = False
+                        idle_later = True
+                        current_frame = 5
+                        last_update = now
+                    elif now - last_update >= animation_speed:
+                        current_frame = (current_frame + 1) % 5
+                        last_update = now
+                elif idle_later and idle_len > 5:
+                    if now - last_update >= animation_speed:
+                        current_frame += 1
+                        if current_frame >= idle_len:
+                            current_frame = 0
+                            idle_intro = True
+                            idle_later = False
+                            idle_intro_start = now
+                        last_update = now
+                else:
+                    if now - last_update >= animation_speed:
+                        current_frame = (current_frame + 1) % idle_len
+                        last_update = now
+        else:
+            idle_intro = True
+            idle_later = False
+            idle_intro_start = now
+            current_frame = 0
+            last_update = now
 
     # ==================================================
     # DRAW BACKGROUND
@@ -1257,7 +1351,12 @@ while running:
 
     player_screen_x = player.x - camera_x
 
-    if player_hit:
+    if player_dead:
+        active_player_death = death_left_frames if facing == "left" else death_right_frames
+        safe_death_idx = min(player_death_frame, len(active_player_death) - 1)
+        screen.blit(active_player_death[safe_death_idx], (player_screen_x, player.y))
+
+    elif player_hit:
         hit_sprite = hit_left if facing == "left" else hit_right
         screen.blit(hit_sprite, (player_screen_x, player.y))
 
@@ -1291,10 +1390,12 @@ while running:
         screen.blit(running_right_frames[run_frame], (player_screen_x, player.y))
 
     else:
-        screen.blit(idle_frames[current_frame], (player_screen_x, player.y))
+        active_idle_frames = idle_left_frames if facing == "left" else idle_right_frames
+        safe_idle_idx = min(current_frame, len(active_idle_frames) - 1)
+        screen.blit(active_idle_frames[safe_idle_idx], (player_screen_x, player.y))
 
     # ==================================================
-    # DRAW HEALTH BARS & STATUS BANNER
+    # DRAW HEALTH BARS, GAME OVER & STATUS BANNER
     # ==================================================
 
     draw_health_bars(
@@ -1307,6 +1408,18 @@ while running:
         enemy_visible,
         camera_x,
     )
+
+    if player_dead:
+        active_player_death = death_left_frames if facing == "left" else death_right_frames
+        if player_death_frame >= len(active_player_death) - 1:
+            go_title = game_over_font.render("VOUS ÊTES MORT", True, (235, 70, 70))
+            go_sub = hud_font.render(
+                "Appuyez sur R pour recommencer ou Échap pour le menu",
+                True,
+                (245, 245, 250),
+            )
+            screen.blit(go_title, go_title.get_rect(center=(screen_width // 2, screen_height // 2 - 30)))
+            screen.blit(go_sub, go_sub.get_rect(center=(screen_width // 2, screen_height // 2 + 18)))
 
     if status_banner_text and now < status_banner_until:
         banner_surf = hud_font.render(status_banner_text, True, (255, 235, 150))
