@@ -1,6 +1,6 @@
 {
-  "music_volume": 0.5,
-  "sfx_volume": 0.6,
+  "music_volume": 0.15789473684210525,
+  "sfx_volume": 1.0,
   "muted": false,
   "fullscreen": true,
   "bindings": {
